@@ -31,6 +31,7 @@ import json
 import os
 import re
 import threading
+from collections import OrderedDict
 
 from . import session_registry, ump_sessions
 
@@ -244,7 +245,53 @@ def _center_vtt(vtt_text):
     return "\n".join(out)
 
 
-def _build_combined_ump_mpd(manifests, port, token):
+def _caption_adaptation_sets(captions, port, secret):
+    """DASH subtitle AdaptationSets for caption tracks harvested from YouTube.
+
+    Mirrors resources/lib/playback/mpd.py's caption block: one set per
+    language, manual track before auto-generated, each Representation served
+    through the signed loopback proxy so ISA receives WebVTT.
+    """
+    by_lang = OrderedDict()
+    for cap in captions or []:
+        if not cap.get("url"):
+            continue
+        lang = (cap.get("lang") or "und").lower()
+        by_lang.setdefault(lang, []).append(cap)
+
+    out = []
+    for set_no, (lang, caps) in enumerate(by_lang.items()):
+        caps.sort(key=lambda c: bool(c.get("auto")))  # manual first
+        reps = []
+        seen = set()
+        for idx, cap in enumerate(caps):
+            url = cap.get("url")
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            base_name = cap.get("name") or lang
+            label = base_name
+            if cap.get("auto") and "(auto" not in base_name.lower():
+                label = "%s (auto)" % base_name
+            reps.append(
+                '<Representation id="subs-%s-%d" bandwidth="1000" codecs="wvtt" '
+                'mimeType="text/vtt"><Label>%s</Label><BaseURL>%s</BaseURL>'
+                '</Representation>' % (
+                    lang, idx, label,
+                    media_url(port, secret, url, content_length=0,
+                              mime="text/vtt")))
+        if not reps:
+            continue
+        default_attr = ' default="true"' if set_no == 0 else ""
+        out.append(
+            '<AdaptationSet id="%d" contentType="text" mimeType="text/vtt" '
+            'lang="%s"%s subsegmentAlignment="true" '
+            'subsegmentStartsWithSAP="1" startWithSAP="1">%s</AdaptationSet>'
+            % (100 + set_no, lang, default_attr, "".join(reps)))
+    return out
+
+
+def _build_combined_ump_mpd(manifests, port, token, captions=None, secret=b""):
     duration = None
     adaptation_sets = []
     for i, m in enumerate(manifests):
@@ -257,6 +304,11 @@ def _build_combined_ump_mpd(manifests, port, token):
         for as_match in _ADAPTATION_SET_RE.finditer(mpd_xml):
             adaptation_sets.append(
                 as_match.group(0).replace("https://grayjay.internal", replacement))
+    # UMP sources carry media only; the caption tracks come from the same
+    # player responses harvested for the DASH path. Serve them through the
+    # same loopback proxy (WebVTT, centred by _center_vtt) so a video that
+    # needs the SABR fallback still offers subtitles.
+    adaptation_sets.extend(_caption_adaptation_sets(captions or [], port, secret))
     if not adaptation_sets:
         return None
     duration = duration or "PT0H10M0S"
@@ -303,6 +355,9 @@ def _make_handler(cache_dir, profile_dir):
             if self.path == "/subfeed/refresh":
                 self._handle_subfeed_refresh()
                 return
+            if self.path == "/sync/cmd":
+                self._handle_sync_cmd()
+                return
             self.send_error(404)
 
         # -- warm per-source bridge (see session_registry.py) ---------------
@@ -340,6 +395,29 @@ def _make_handler(cache_dir, profile_dir):
             self.send_header("Content-Length", str(len(data)))
             self.end_headers()
             self.wfile.write(data)
+
+        def _handle_sync_cmd(self):
+            """POST /sync/cmd {"action", "payload", "timeout"} -> sync command."""
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+                raw = self.rfile.read(length) if length else b""
+                req = json.loads(raw.decode("utf-8")) if raw else {}
+            except Exception:
+                self.send_error(400)
+                return
+            action = req.get("action")
+            payload = req.get("payload")
+            timeout = req.get("timeout") or 20.0
+            if not action:
+                self.send_error(400)
+                return
+            try:
+                from resources.lib.sync import router_actions as sync_actions
+                result = sync_actions.run_command(action, payload, timeout=timeout)
+            except Exception as exc:
+                self._send_json({"ok": False, "error": str(exc)}, 500)
+                return
+            self._send_json({"ok": True, "result": result})
 
         def _handle_subfeed_refresh(self):
             """POST /subfeed/refresh — kick a subscription cache refresh
@@ -385,7 +463,9 @@ def _make_handler(cache_dir, profile_dir):
                 return
             port = self.server.server_address[1]
             mpd_xml = _build_combined_ump_mpd(
-                session["manifests"], port, session["token"])
+                session["manifests"], port, session["token"],
+                captions=session.get("captions") or [],
+                secret=proxy_secret(profile_dir))
             if mpd_xml is None:
                 self._send_json({"error": "failed to build UMP manifest"}, 500)
                 return

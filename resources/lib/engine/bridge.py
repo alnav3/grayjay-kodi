@@ -13,6 +13,7 @@ import json
 import os
 import re
 import uuid
+from collections import OrderedDict
 
 from ..kodiutils import log, resolve_ca_bundle
 from .jsengine import JSEngine
@@ -252,14 +253,52 @@ class PluginBridge(object):
             return
         sd = data.get("streamingData") or {}
         fmts = sd.get("adaptiveFormats") or []
+
+        # Captions are independent of whether this response carries direct
+        # media URLs. The WEB response, for instance, has the caption tracks
+        # but only SABR media, while ANDROID_VR has direct URLs and often no
+        # captions at all. Whichever answer has captions wins; an answer
+        # without them must not erase the ones already seen.
+        caps = self._extract_captions(data)
+        if caps:
+            self._caption_harvest = caps
+
+        # Same response's muxed (progressive) formats — kept together so the
+        # muxed URLs come from the client that returns direct URLs
+        # (ANDROID_VR), not the SABR-only WEB response.
+        muxed = [f for f in (sd.get("formats") or []) if f.get("url")]
+        if muxed:
+            self._muxed_harvest = muxed
+
         if any(f.get("url") for f in fmts):
-            # Same response's muxed (progressive) formats — kept together so the
-            # muxed URLs come from the client that returns direct URLs
-            # (ANDROID_VR), not the SABR-only WEB response.
-            self._stream_harvest = fmts
-            self._muxed_harvest = [f for f in (sd.get("formats") or [])
-                                   if f.get("url")]
-            self._caption_harvest = self._extract_captions(data)
+            # Different player clients answer with different slices of the
+            # track list: one may carry video URLs, another the audio
+            # renditions, another the dubs. Keep the union for this video
+            # instead of letting the last answer replace the others — that
+            # used to drop audio whenever the final /player call happened to
+            # be video-only.
+            self._merge_formats(fmts)
+
+    def _merge_formats(self, fmts):
+        """Union adaptive formats by identity, newest URL winning."""
+        merged = OrderedDict()
+        for fmt in list(self._stream_harvest) + list(fmts):
+            if not fmt.get("url"):
+                continue
+            merged[self._format_key(fmt)] = fmt
+        self._stream_harvest = list(merged.values())
+
+    @staticmethod
+    def _format_key(fmt):
+        track = fmt.get("audioTrack") or {}
+        base = (fmt.get("mimeType") or "").split(";")[0].strip()
+        return (
+            fmt.get("itag"),
+            base,
+            track.get("id") or "",
+            track.get("audioIsDefault"),
+            fmt.get("xtags") or "",
+        )
 
     @staticmethod
     def _extract_captions(data):
@@ -489,6 +528,14 @@ class PluginBridge(object):
         event loop until it settles.
         """
         self.load()
+        if method == "getContentDetails":
+            # A warm bridge persists across videos in the background service.
+            # Harvest below merges the several /player answers for THIS video,
+            # so start each detail lookup from an empty slate rather than
+            # carrying tracks (and expired URLs) from the previous one.
+            self._stream_harvest = []
+            self._muxed_harvest = []
+            self._caption_harvest = []
         args_json = json.dumps(args or [])
         out = self.engine.eval(
             "__bridge_call(%s, %s)" % (json.dumps(method), json.dumps(args_json))

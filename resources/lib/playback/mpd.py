@@ -241,10 +241,16 @@ def build_mpd(formats, duration_ms=None, url_map=None, max_height=0,
     # for spec-compliant clients.
     audio_keys = [k for k in groups if k[0] == "audio"]
     other_keys = [k for k in groups if k[0] != "audio"]
-    audio_keys.sort(key=lambda k: (0 if k[2] == "" else 1, k[2] or ""))
+    # Original audio before dubs, and AAC/MP4 before Opus/WebM at the same
+    # language: AAC is the universally decodable default, and inputstream.
+    # adaptive takes the first/default set when Kodi has no language pref.
+    audio_keys.sort(key=lambda k: (0 if k[2] == "" else 1,
+                                   0 if k[1] == "audio/mp4" else 1,
+                                   k[2] or ""))
     ordered_keys = audio_keys + other_keys
 
     sets = []
+    default_assigned = False
     for set_id, key in enumerate(ordered_keys):
         typ, base, lang = key
         reps_by_sub = groups[key]
@@ -289,7 +295,10 @@ def build_mpd(formats, duration_ms=None, url_map=None, max_height=0,
         if not reps:
             continue
         lang_attr = ' lang="%s"' % _esc(lang) if lang and lang != "und" else ""
-        is_default = (typ == "audio" and lang == "")
+        is_default = False
+        if typ == "audio" and lang == "" and not default_assigned:
+            is_default = True
+            default_assigned = True
         default_attr = ' default="true"' if is_default else ""
         sets.append(
             '<AdaptationSet id="%d" contentType="%s" mimeType="%s"%s%s '
@@ -310,7 +319,7 @@ def build_mpd(formats, duration_ms=None, url_map=None, max_height=0,
         for cap in captions:
             lang = (cap.get("lang") or "und").lower()
             by_lang.setdefault(lang, []).append(cap)
-        for lang, caps in by_lang.items():
+        for sub_set_no, (lang, caps) in enumerate(by_lang.items()):
             caps.sort(key=lambda c: bool(c.get("auto")))  # manual first
             reps = []
             seen = set()
@@ -321,7 +330,9 @@ def build_mpd(formats, duration_ms=None, url_map=None, max_height=0,
                     continue
                 seen.add(url)
                 base_name = cap.get("name") or lang
-                label = "%s (auto)" % base_name if cap.get("auto") else base_name
+                label = base_name
+                if cap.get("auto") and "(auto" not in base_name.lower():
+                    label = "%s (auto)" % base_name
                 role_attr = ' role="forced"' if cap.get("forced") else ""
                 sub_id = "subs-%s-%d" % (lang, idx)
                 reps.append(
@@ -332,7 +343,7 @@ def build_mpd(formats, duration_ms=None, url_map=None, max_height=0,
                         _esc(sub_id), role_attr, _esc(label), _esc(url)))
             if not reps:
                 continue
-            default_attr = ' default="true"' if idx == 0 else ""
+            default_attr = ' default="true"' if sub_set_no == 0 else ""
             sets.append(
                 '<AdaptationSet id="%d" contentType="text" mimeType="text/vtt" '
                 'lang="%s"%s '

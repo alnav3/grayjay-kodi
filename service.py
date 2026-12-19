@@ -17,7 +17,7 @@ import time
 
 import xbmc
 
-from resources.lib.kodiutils import log, profile_path
+from resources.lib.kodiutils import log, profile_path, get_setting
 from resources.lib.sources import updates
 
 
@@ -93,10 +93,28 @@ def _refresh_sub_feed():
     log("service: subfeed refresh done (%d item(s))" % n, "info")
 
 
+
+def _start_sync_service():
+    """Start the Android-compatible sync service (listener + relay)."""
+    if str(get_setting("sync_enabled", "false")).lower() != "true":
+        return None
+    try:
+        from resources.lib.sync.router_actions import get_service
+        svc = get_service()
+        svc.start()
+        log("service: sync started (port %d, relay=%s)"
+            % (svc.listener_port, svc.relay_connected), "info")
+        return svc
+    except Exception as exc:
+        log("service: sync startup failed: %s" % exc, "error")
+        return None
+
+
 def main():
     monitor = xbmc.Monitor()
     log("service started", "info")
     manifest_srv = _start_manifest_server()
+    sync_svc = _start_sync_service()
     try:
         from resources.lib.playback.monitor import PlayerMonitor
         player = PlayerMonitor()
@@ -146,6 +164,11 @@ def main():
                 log("service: subfeed refresh failed: %s" % exc, "warning")
             first_subfeed_done = True
             last_subfeed_run = now
+    if sync_svc:
+        try:
+            sync_svc.stop()
+        except Exception as exc:
+            log("service: sync stop failed: %s" % exc, "warning")
     if manifest_srv:
         manifest_srv.shutdown()
     try:

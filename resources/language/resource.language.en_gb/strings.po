@@ -88,3 +88,48 @@ msgstr ""
 msgctxt "#30026"
 msgid "Autoplay next video from the same list (Up Next)"
 msgstr ""
+
+# -- Settings: Sync --
+msgctxt "#30030"
+msgid "Sync"
+msgstr ""
+
+msgctxt "#30031"
+msgid "Enable sync (pair with Grayjay devices)"
+msgstr ""
+
+msgctxt "#30032"
+msgid "Device name (shown to paired peers)"
+msgstr ""
+
+msgctxt "#30033"
+msgid "LAN sync port"
+msgstr ""
+
+msgctxt "#30034"
+msgid "Accept local direct connections"
+msgstr ""
+
+msgctxt "#30035"
+msgid "Reconnect to paired devices automatically"
+msgstr ""
+
+msgctxt "#30036"
+msgid "Use the Grayjay relay server"
+msgstr ""
+
+msgctxt "#30037"
+msgid "Pair through the relay server"
+msgstr ""
+
+msgctxt "#30038"
+msgid "Connect through the relay server"
+msgstr ""
+
+msgctxt "#30039"
+msgid "Try local direct connection through relay discovery"
+msgstr ""
+
+msgctxt "#30040"
+msgid "Relay server (default relay.grayjay.app)"
+msgstr ""

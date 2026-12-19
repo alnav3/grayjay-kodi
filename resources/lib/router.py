@@ -216,6 +216,8 @@ class Router(object):
                       "[ Subscriptions ]", True, ""))
         items.append((self.url_for(action="on_deck"), "[ On Deck ]", True, ""))
         items.append((self.url_for(action="history"), "[ History ]", True, ""))
+        items.append((self.url_for(action="watch_later"), "[ Watch Later ]", True, ""))
+        items.append((self.url_for(action="playlists"), "[ Playlists ]", True, ""))
         for cfg in manager.list_sources():
             ctx = [
                 ("Settings",
@@ -231,6 +233,13 @@ class Router(object):
             ))
         items.append((self.url_for(action="add_source"), "[ Add source… ]", True, ""))
         items.append((self.url_for(action="update_sources"), "[ Check for updates… ]", False, ""))
+        try:
+            from .kodiutils import get_setting as _get_setting
+            if str(_get_setting("sync_enabled", "false")).lower() == "true":
+                items.append((self.url_for(action="sync_root"),
+                              "[ Sync ]", True, ""))
+        except Exception:
+            pass
         self._render(items)
 
     def action_add_source(self):
@@ -505,9 +514,12 @@ class Router(object):
         feed_subs = subs.list_subscriptions()
         if group_id:
             g = grp.get_group(group_id)
-            members = {(m.get("source"), m.get("url")) for m in (g or {}).get("members", [])}
+            member_list = (g or {}).get("members", [])
+            members = {(m.get("source"), m.get("url")) for m in member_list}
+            member_urls = {m.get("url") for m in member_list if m.get("url")}
             feed_subs = [s for s in feed_subs
-                         if (s.get("source"), s.get("url")) in members]
+                         if (s.get("source"), s.get("url")) in members or
+                         s.get("url") in member_urls]
             if not feed_subs:
                 self._render([(self.url_for(action="subscriptions"),
                                "This group has no channels yet — add some from 'Manage groups'",
@@ -805,6 +817,166 @@ class Router(object):
         if _HAS_KODI:
             xbmc.executebuiltin("Container.Refresh")
 
+    # -- watch later / playlists -------------------------------------------
+    @staticmethod
+    def _serialized_to_content(v):
+        info = v or {}
+        from .sync import models
+        meta = models.extract_video_info(info)
+        dt = meta.get("datetime")
+        try:
+            dt = int(dt)
+        except (TypeError, ValueError):
+            dt = 0
+        if dt < 0:
+            dt = 0
+        vc = meta.get("view_count")
+        try:
+            vc = int(vc)
+        except (TypeError, ValueError):
+            vc = 0
+        return {
+            "name": meta.get("name") or meta.get("url"),
+            "url": meta.get("url"),
+            "thumbnails": info.get("thumbnails") or {"sources": []},
+            "duration": meta.get("duration") or 0,
+            "author": info.get("author") or {},
+            "viewCount": vc,
+            "datetime": dt,
+            "isLive": meta.get("is_live"),
+        }
+
+    def action_watch_later(self):
+        from . import playlists
+        from .sync import models
+        videos = playlists.get_watch_later()
+        if not videos:
+            self._render([(self.url_for(action="root"),
+                           "Watch Later is empty", False, "")])
+            return
+        items = []
+        for v in videos:
+            meta = models.extract_video_info(v)
+            source = meta.get("source") or self.args.get("source") or ""
+            content = self._serialized_to_content(v)
+            ctx = [("Remove from Watch Later",
+                    "RunPlugin(%s)" % self.url_for(
+                        action="watch_later_remove", url=meta.get("url")))]
+            items.append(self._content_item(source, content, show_source=True,
+                                            extra_ctx=ctx))
+        self._render(items, content_type="videos")
+
+    def action_watch_later_add(self):
+        from . import playlists
+        from .sync import models
+        source = self.args.get("source", "")
+        url = self.args.get("url", "")
+        if not url:
+            return
+        try:
+            duration = int(float(self.args.get("duration") or 0))
+        except (TypeError, ValueError):
+            duration = 0
+        video = models.serialized_video(
+            source_id=source, url=url, name=self.args.get("name") or url,
+            thumbnail=self.args.get("thumbnail") or "", duration=duration)
+        if playlists.add_to_watch_later(video, is_user_interaction=True):
+            notify("Added to Watch Later")
+        else:
+            notify("Already in Watch Later")
+        if _HAS_KODI:
+            xbmc.executebuiltin("Container.Refresh")
+
+    def action_watch_later_remove(self):
+        from . import playlists
+        if playlists.remove_from_watch_later(self.args.get("url"),
+                                             is_user_interaction=True):
+            notify("Removed from Watch Later")
+        if _HAS_KODI:
+            xbmc.executebuiltin("Container.Refresh")
+
+    def action_playlists(self):
+        from . import playlists
+        items = []
+        for p in playlists.list_playlists():
+            ctx = [("Delete playlist",
+                    "RunPlugin(%s)" % self.url_for(
+                        action="playlist_delete", id=p.get("id")))]
+            items.append((self.url_for(action="playlist", id=p.get("id")),
+                          "%s  (%d)" % (p.get("name") or p.get("id"),
+                                        len(p.get("videos") or [])),
+                          True, "", None, ctx))
+        if not items:
+            items = [(self.url_for(action="root"),
+                      "No playlists yet", False, "")]
+        self._render(items, content_type="videos")
+
+    def action_playlist(self):
+        from . import playlists
+        from .sync import models
+        playlist = playlists.get_playlist(self.args.get("id"))
+        if not playlist:
+            self._render([(self.url_for(action="playlists"),
+                           "Playlist not found", False, "")])
+            return
+        items = []
+        for v in playlist.get("videos") or []:
+            meta = models.extract_video_info(v)
+            content = self._serialized_to_content(v)
+            items.append(self._content_item(meta.get("source") or "",
+                                            content, show_source=True))
+        if not items:
+            items = [(self.url_for(action="playlists"),
+                      "Playlist is empty", False, "")]
+        self._render(items, content_type="videos")
+
+    def action_playlist_delete(self):
+        from . import playlists
+        pid = self.args.get("id")
+        if not pid:
+            return
+        if _HAS_KODI:
+            if not xbmcgui.Dialog().yesno("Delete playlist",
+                                          "Delete this playlist?"):
+                return
+        if playlists.remove_playlist(pid, is_user_action=True):
+            notify("Playlist deleted")
+        if _HAS_KODI:
+            xbmc.executebuiltin("Container.Refresh")
+
+    # -- sync --------------------------------------------------------------
+    def action_sync_root(self):
+        from .sync import router_actions as sa
+        self._render(sa.action_root(self))
+
+    def action_sync_show_pairing_url(self):
+        from .sync import router_actions as sa
+        sa.action_show_pairing_url(self)
+
+    def action_sync_pair_url(self):
+        from .sync import router_actions as sa
+        sa.action_pair_url(self)
+
+    def action_sync_devices(self):
+        from .sync import router_actions as sa
+        self._render(sa.action_devices(self))
+
+    def action_sync_now_one(self):
+        from .sync import router_actions as sa
+        sa.action_now_one(self)
+
+    def action_sync_now_all(self):
+        from .sync import router_actions as sa
+        sa.action_now_all(self)
+
+    def action_sync_rename(self):
+        from .sync import router_actions as sa
+        sa.action_rename(self)
+
+    def action_sync_forget(self):
+        from .sync import router_actions as sa
+        sa.action_forget(self)
+
     def _source_name(self, source_id):
         """Display name for a source id, cached for the request."""
         cache = getattr(self, "_src_names", None)
@@ -904,6 +1076,13 @@ class Router(object):
                          "RunPlugin(%s)" % self.url_for(action="subscribe", source=source_id, url=ch_url, name=ch_name)))
         menu.append(("Go to channel",
                      "Container.Update(%s)" % self.url_for(action="channel", source=source_id, url=ch_url, name=ch_name)))
+        thumbs = (v.get("thumbnails") or {}).get("sources") or []
+        thumb_url = thumbs[-1].get("url", "") if thumbs else ""
+        menu.append(("Add to Watch Later",
+                     "RunPlugin(%s)" % self.url_for(
+                         action="watch_later_add", source=source_id,
+                         url=v.get("url", ""), name=v.get("name", ""),
+                         thumbnail=thumb_url, duration=v.get("duration") or 0)))
         return menu
 
     def action_play(self):
@@ -919,6 +1098,21 @@ class Router(object):
         details = bridge.call("getContentDetails", [content_url])
         log("play: enable %.1fs, getContentDetails %.1fs (%s)"
             % (t_enable, time.time() - t0 - t_enable, source_id), "info")
+        try:
+            vdesc = (details or {}).get("video") or {}
+            streams = bridge.harvested_streams() or []
+            log("play: descriptor=%s unMuxed=%s videoSources=%d audioSources=%d "
+                "harvest=%d (audio %d) captions=%d"
+                % (vdesc.get("plugin_type") or "?",
+                   bool(vdesc.get("isUnMuxed")),
+                   len(vdesc.get("videoSources") or []),
+                   len(vdesc.get("audioSources") or []),
+                   len(streams),
+                   sum(1 for f in streams
+                       if (f.get("mimeType") or "").startswith("audio")),
+                   len(bridge.harvested_captions() or [])), "info")
+        except Exception:
+            pass
         # The details call refreshes session tokens; keep them for next launch.
         self._persist_state(bridge)
 
@@ -1014,7 +1208,10 @@ class Router(object):
         except Exception as exc:
             log("ump resolve failed for %s: %s" % (content_url, exc), "warning")
             return None
-        return data.get("manifest_url")
+        url = data.get("manifest_url")
+        if url:
+            log("playback: ump manifest %s" % url, "info")
+        return url
 
     def _handoff_now_playing(self, source_id, content_url, details):
         """Leave the background service a note about what is about to play so
@@ -1111,13 +1308,39 @@ class Router(object):
         adaptive = get_setting("adaptive_quality", "false") == "true"
         secret = manifest_server.proxy_secret(profile)
 
+        # The raw adaptiveFormats in the player response are NOT deciphered:
+        # their video URLs still carry an encrypted `n` parameter and YouTube
+        # answers 403 for them. The plugin's own `videoSources` hold the
+        # deciphered URL for the same itag (it calls decipherUrl before
+        # returning them), and the harvested init/index ranges address the same
+        # itag bytes. Prefer those URLs, and drop any video format whose itag
+        # the plugin did not return, so the MPD can never select an encrypted
+        # URL.
+        desc = (details or {}).get("video") or {}
+        decrypted_video = {}
+        for src in desc.get("videoSources") or []:
+            itag = src.get("itag")
+            if itag is not None and src.get("url"):
+                decrypted_video[str(itag)] = src["url"]
+        if decrypted_video:
+            formats = [
+                f for f in formats
+                if (f.get("mimeType") or "").startswith("audio")
+                or str(f.get("itag")) in decrypted_video
+            ]
+            if not formats:
+                return None
+
         def proxied(fmt):
             try:
                 content_length = int(fmt.get("contentLength") or 0)
             except (TypeError, ValueError):
                 content_length = 0
             mime = (fmt.get("mimeType") or "").split(";")[0].strip()
-            return manifest_server.media_url(port, secret, fmt.get("url"),
+            url = fmt.get("url")
+            if decrypted_video and not mime.startswith("audio"):
+                url = decrypted_video.get(str(fmt.get("itag")), url)
+            return manifest_server.media_url(port, secret, url,
                                              content_length=content_length,
                                              mime=mime)
 
@@ -1142,6 +1365,10 @@ class Router(object):
                                          adaptive=adaptive)
         if not manifest:
             return None
+        log("playback: dash manifest with %d video, %d audio, %d subtitle set(s)"
+            % (manifest.count('contentType="video"'),
+               manifest.count('contentType="audio"'),
+               manifest.count('contentType="text"')), "info")
         cache = os.path.join(profile, "cache")
         if not os.path.isdir(cache):
             os.makedirs(cache)
@@ -1158,6 +1385,16 @@ class Router(object):
         if not details:
             return None
         desc = details.get("video") or {}
+        # Video and audio kept apart (YouTube's UnMuxVideoSourceDescriptor:
+        # video-only DashRawSource + separate DashRawAudioSource). None of its
+        # `videoSources` is independently playable: handing one to Kodi plays a
+        # silent video with no subtitles and bypasses the combined DASH
+        # manifest. Let action_play fall through to _build_dash, which harvests
+        # the audio tracks and caption tracks from the player responses.
+        # `plugin_type` is checked too because older/renamed source classes
+        # still use this descriptor shape.
+        if desc.get("isUnMuxed") or desc.get("plugin_type") == "UnMuxVideoSourceDescriptor":
+            return None
         sources = desc.get("videoSources") or []
 
         # source.js tags the class via `plugin_type` (Grayjay), older shims via
@@ -1240,7 +1477,7 @@ class Router(object):
                 li.setArt({"thumb": thumb, "icon": thumb, "poster": thumb})
             if isinstance(info, dict):
                 self._apply_video_info(li, label, info)
-            if not is_folder:
+            if not is_folder and isinstance(info, dict):
                 li.setProperty("IsPlayable", "true")
             if context:
                 li.addContextMenuItems(context)

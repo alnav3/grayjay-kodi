@@ -84,15 +84,18 @@ def create_session(source_id, content_url):
             continue
         if manifests:
             token = uuid.uuid4().hex
+            captions = bridge.harvested_captions()
             _SESSIONS[token] = {
                 "bridge": bridge,
                 "manifests": manifests,
+                "captions": captions,
                 "last_used": time.time(),
             }
             if attempt > 1:
                 log("ump: resolved on attempt %d/%d for %s"
                     % (attempt, _MAX_RESOLVE_ATTEMPTS, content_url), "info")
-            return {"token": token, "manifests": manifests}
+            return {"token": token, "manifests": manifests,
+                    "captions": captions}
         bridge.close()
         if attempt < _MAX_RESOLVE_ATTEMPTS:
             time.sleep(_RESOLVE_RETRY_DELAY_S)

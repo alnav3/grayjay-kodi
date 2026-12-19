@@ -78,5 +78,93 @@
                 </setting>
             </group>
         </category>
+        <category id="sync" label="30030">
+            <group id="1">
+                <setting id="sync_enabled" type="boolean" label="30031">
+                    <level>0</level>
+                    <default>false</default>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="sync_device_name" type="string" label="30032">
+                    <level>0</level>
+                    <default>Kodi</default>
+                    <constraints>
+                        <allowempty>false</allowempty>
+                    </constraints>
+                    <dependencies>
+                        <dependency type="enable" setting="sync_enabled" operator="is">true</dependency>
+                    </dependencies>
+                    <control type="edit" format="string"/>
+                </setting>
+                <setting id="sync_port" type="integer" label="30033">
+                    <level>0</level>
+                    <default>12315</default>
+                    <constraints>
+                        <minimum>1024</minimum>
+                        <maximum>65535</maximum>
+                    </constraints>
+                    <dependencies>
+                        <dependency type="enable" setting="sync_enabled" operator="is">true</dependency>
+                    </dependencies>
+                    <control type="slider" format="integer"/>
+                </setting>
+                <setting id="sync_local_connections" type="boolean" label="30034">
+                    <level>1</level>
+                    <default>true</default>
+                    <dependencies>
+                        <dependency type="enable" setting="sync_enabled" operator="is">true</dependency>
+                    </dependencies>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="sync_connect_last" type="boolean" label="30035">
+                    <level>1</level>
+                    <default>true</default>
+                    <dependencies>
+                        <dependency type="enable" setting="sync_enabled" operator="is">true</dependency>
+                    </dependencies>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="sync_relay_enabled" type="boolean" label="30036">
+                    <level>0</level>
+                    <default>true</default>
+                    <dependencies>
+                        <dependency type="enable" setting="sync_enabled" operator="is">true</dependency>
+                    </dependencies>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="sync_pair_through_relay" type="boolean" label="30037">
+                    <level>1</level>
+                    <default>true</default>
+                    <dependencies>
+                        <dependency type="enable" setting="sync_enabled" operator="is">true</dependency>
+                    </dependencies>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="sync_connect_through_relay" type="boolean" label="30038">
+                    <level>1</level>
+                    <default>true</default>
+                    <dependencies>
+                        <dependency type="enable" setting="sync_enabled" operator="is">true</dependency>
+                    </dependencies>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="sync_connect_local_direct" type="boolean" label="30039">
+                    <level>1</level>
+                    <default>true</default>
+                    <dependencies>
+                        <dependency type="enable" setting="sync_enabled" operator="is">true</dependency>
+                    </dependencies>
+                    <control type="toggle"/>
+                </setting>
+                <setting id="sync_relay_server" type="string" label="30040">
+                    <level>1</level>
+                    <default>relay.grayjay.app</default>
+                    <dependencies>
+                        <dependency type="enable" setting="sync_enabled" operator="is">true</dependency>
+                    </dependencies>
+                    <control type="edit" format="string"/>
+                </setting>
+            </group>
+        </category>
     </section>
 </settings>
