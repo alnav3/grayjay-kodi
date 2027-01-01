@@ -1037,13 +1037,20 @@ class Router(object):
             parts.append(_relative_time(dt))
         metaline = "  •  ".join(parts)
 
-        desc = v.get("description") or ""
+        desc = (v.get("description") or "").strip()
         plot = "%s\n\n%s" % (metaline, desc) if (metaline and desc) else (desc or metaline)
+        year = 0
+        if dt:
+            try:
+                year = time.localtime(int(dt)).tm_year
+            except (TypeError, ValueError, OSError, OverflowError):
+                year = 0
 
         info = {
             "mediatype": "video",
             "label2": metaline,
             "plot": plot,
+            "year": year,
             "duration": int(dur) if dur else 0,
             "studio": src,
             "author": author,
@@ -1508,6 +1515,8 @@ class Router(object):
             vt.setTitle(label)
             if info.get("plot"):
                 vt.setPlot(info["plot"])
+            if info.get("year"):
+                vt.setYear(int(info["year"]))
             if info.get("duration"):
                 vt.setDuration(info["duration"])
             if info.get("studio"):
@@ -1535,6 +1544,8 @@ class Router(object):
             data = {"mediatype": "video", "title": label}
             if info.get("plot"):
                 data["plot"] = info["plot"]
+            if info.get("year"):
+                data["year"] = info["year"]
             if info.get("duration"):
                 data["duration"] = info["duration"]
             if info.get("studio"):

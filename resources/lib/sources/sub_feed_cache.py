@@ -15,9 +15,95 @@ once the network refresh returns.
 """
 import json
 import os
+import re
+import ssl
 import tempfile
+import urllib.request
+import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 
-from ..kodiutils import log, profile_path
+from ..kodiutils import log, profile_path, resolve_ca_bundle
+
+
+# How many of the newest items get a description fetched from their channel's
+# RSS feed. Hades shows at most 20 titles per Home widget; a little more keeps
+# the list hero useful when opening the folder too.
+_DESCRIBE_COUNT = 30
+_YOUTUBE_ID = re.compile(r"(?:[?&]v=|youtu\.be/|/vi/)([A-Za-z0-9_-]{11})")
+_CHANNEL_ID = re.compile(r"/channel/(UC[A-Za-z0-9_-]+)")
+
+
+def _video_id(v):
+    url = v.get("url") or ""
+    m = _YOUTUBE_ID.search(url)
+    if m:
+        return m.group(1)
+    for t in ((v.get("thumbnails") or {}).get("sources") or []):
+        m = _YOUTUBE_ID.search(t.get("url") or "")
+        if m:
+            return m.group(1)
+    return ""
+
+
+def _channel_id(v):
+    author = v.get("author") or {}
+    m = _CHANNEL_ID.search(author.get("url") or "")
+    if m:
+        return m.group(1)
+    ident = author.get("id")
+    if isinstance(ident, dict):
+        value = ident.get("value") or ""
+        if re.fullmatch(r"UC[A-Za-z0-9_-]{22}", value):
+            return value
+    return ""
+
+
+def _clean_description(text):
+    text = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
+    if len(text) > 2000:
+        text = text[:1997].rstrip() + "…"
+    return text
+
+
+def _rss_descriptions(channel_ids):
+    """Map video id -> description from each channel's YouTube RSS feed."""
+    ns = {
+        "a": "http://www.w3.org/2005/Atom",
+        "yt": "http://www.youtube.com/xml/schemas/2015",
+        "media": "http://search.yahoo.com/mrss/",
+    }
+
+    bundle = resolve_ca_bundle()
+    context = ssl.create_default_context(cafile=bundle) if isinstance(bundle, str) else None
+
+    def fetch(channel_id):
+        url = "https://www.youtube.com/feeds/videos.xml?channel_id=" + channel_id
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        kwargs = {"timeout": 10}
+        if context is not None:
+            kwargs["context"] = context
+        with urllib.request.urlopen(req, **kwargs) as resp:
+            root = ET.fromstring(resp.read())
+        found = {}
+        for entry in root.findall("a:entry", ns):
+            vid = entry.findtext("yt:videoId", default="", namespaces=ns)
+            desc = entry.findtext("media:group/media:description", default="",
+                                  namespaces=ns)
+            if vid and desc.strip():
+                found[vid] = _clean_description(desc)
+        return found
+
+    result = {}
+    if not channel_ids:
+        return result
+    with ThreadPoolExecutor(max_workers=min(6, len(channel_ids))) as pool:
+        futures = {cid: pool.submit(fetch, cid) for cid in channel_ids}
+        for cid, future in futures.items():
+            try:
+                result.update(future.result())
+            except Exception as exc:
+                log("subfeed RSS %s failed: %s" % (cid, exc), "debug")
+    return result
 
 
 def _cache_path():
@@ -117,6 +203,15 @@ def refresh_now():
         save("__all__", [])
         return 0
 
+    # Keep descriptions we fetched earlier; feed listings don't carry them.
+    old_desc = {}
+    for pair in load("__all__"):
+        if isinstance(pair, (list, tuple)) and len(pair) >= 2 and isinstance(pair[1], dict):
+            url = pair[1].get("url")
+            desc = pair[1].get("description")
+            if url and desc:
+                old_desc[url] = desc
+
     collected = []
     for s in feed_subs:
         try:
@@ -139,6 +234,30 @@ def refresh_now():
                 "warning")
             continue
     collected.sort(key=lambda sv: (sv[1].get("datetime") or 0), reverse=True)
+
+    for _, v in collected:
+        if not v.get("description") and v.get("url") in old_desc:
+            v["description"] = old_desc[v["url"]]
+
+    # Fill descriptions for the newest titles from the channels' RSS feeds.
+    # One small request per channel covers every video of that channel among
+    # the newest items, and Hades shows the description as the plot.
+    by_channel = {}
+    for _, v in collected[:_DESCRIBE_COUNT]:
+        if v.get("description"):
+            continue
+        cid = _channel_id(v)
+        vid = _video_id(v)
+        if cid and vid:
+            by_channel.setdefault(cid, []).append(v)
+    if by_channel:
+        described = _rss_descriptions(list(by_channel))
+        for vids in by_channel.values():
+            for v in vids:
+                desc = described.get(_video_id(v))
+                if desc:
+                    v["description"] = desc
+
     save("__all__", collected)
 
     for g in grp.list_groups():
