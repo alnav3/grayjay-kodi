@@ -1474,7 +1474,15 @@ class Router(object):
             context = it[5] if len(it) > 5 else None
             li = xbmcgui.ListItem(label=label)
             if thumb:
-                li.setArt({"thumb": thumb, "icon": thumb, "poster": thumb})
+                # No poster: the thumb is a 16:9 video still. Hades uses
+                # poster art to pick its tall poster row on Home, and its
+                # wide row takes fanart/landscape.
+                li.setArt({
+                    "thumb": thumb,
+                    "icon": thumb,
+                    "fanart": thumb,
+                    "landscape": thumb,
+                })
             if isinstance(info, dict):
                 self._apply_video_info(li, label, info)
             if not is_folder and isinstance(info, dict):
